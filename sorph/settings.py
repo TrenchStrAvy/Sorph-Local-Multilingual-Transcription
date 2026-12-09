@@ -23,6 +23,11 @@ Keys:
   self_corrections  false keeps spoken corrections ("Tuesday, actually
               no, Wednesday") as they were said
   tone        false writes every app the same way (see tone.py)
+  listening   how faint a sound Sorph listens to: auto (default, adapts to
+              the room), soft (whispering or speaking quietly), noisy (cafés,
+              open offices) or custom; back to auto each time Sorph starts
+  listening_level  the custom setting's sensitivity, 0-100 (100 hears the
+              faintest sound)
   appearance.theme  look of Sorph's window: auto (default, follows
               macOS), light or dark
   presets     the dashboard's cards: [{"speak": "fr", "write": "ar"}, …];
@@ -318,6 +323,33 @@ def is_tone() -> bool:
 
 def set_tone(on: bool) -> None:
     save(tone=bool(on))
+
+
+# ---------------------------------------------------------------- listening
+
+LISTENING = ("auto", "soft", "noisy", "custom")
+DEFAULT_LISTENING_LEVEL = 50
+
+
+def get_listening() -> str:
+    mode = load().get("listening")
+    return mode if mode in LISTENING else "auto"
+
+
+def set_listening(mode: str) -> None:
+    if mode in LISTENING:
+        save(listening=mode)
+
+
+def get_listening_level() -> int:
+    level = load().get("listening_level")
+    if isinstance(level, (int, float)) and not isinstance(level, bool):
+        return int(min(100, max(0, level)))
+    return DEFAULT_LISTENING_LEVEL
+
+
+def set_listening_level(level) -> None:
+    save(listening_level=int(min(100, max(0, int(level)))))
 
 
 # ---------------------------------------------------------------- window look

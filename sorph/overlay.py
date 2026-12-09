@@ -159,7 +159,10 @@ class VoiceMotion:
     you stop talking they glide back to rest on a critically damped spring.
 
     Loudness is relative to your own voice, so a quiet speaker moves the
-    sphere as much as a loud one, and the room's noise floor is ignored."""
+    sphere as much as a loud one, and the room's noise floor is ignored.
+    calibrate() matches it to the listening setting: what Sorph ignores
+    leaves the ribbons still, and the voice the setting expects (a whisper,
+    a voice over a café) gives them their full swing."""
 
     REST = 0.05                 # level with nobody speaking
     REF_FLOOR = 0.006           # quietest "normal voice" the tracker assumes
@@ -170,9 +173,33 @@ class VoiceMotion:
     PULSE_GAP = 0.12            # seconds between flashes, at least
     PULSE_SEC = 0.6             # flash fade
 
+    NOISE_CAP = 0.02            # loudest room the tracker learns
+
     def __init__(self, sensitivity=SENSITIVITY):
         self.set_sensitivity(sensitivity)
+        self.calibrate(None)
         self.reset()
+
+    def calibrate(self, orb):
+        """Match the listening setting, at the start of a dictation. `orb`
+        (flow.listening()["orb"]; None: auto) holds `ref_floor`, the
+        quietest voice that still gives a full swing, `ref_cap`, the
+        loudest (a louder voice just swings fully, and a whisper after it
+        keeps its own swing), `gate`, the level
+        below which nothing moves, and `noise_sec`, how fast a steady
+        room sound is learned. `start`, if given, lowers the loudness
+        memory a louder dictation left behind, so a whisper right after
+        it moves the ribbons too (a louder voice raises it again at
+        once)."""
+        orb = orb or {}
+        self.ref_floor = orb.get("ref_floor", self.REF_FLOOR)
+        self.gate_min = orb.get("gate", 0.0)
+        self.noise_sec = orb.get("noise_sec", 8.0)
+        self.noise_cap = max(self.NOISE_CAP, 2 * self.gate_min)
+        self.ref_cap = orb.get("ref_cap", math.inf)
+        start = orb.get("start")
+        if start is not None and hasattr(self, "ref"):
+            self.ref = max(self.ref_floor, min(self.ref, start))
 
     def set_sensitivity(self, dial):
         v = min(100.0, max(0.0, float(dial))) / 50    # 0..2
@@ -196,15 +223,17 @@ class VoiceMotion:
         self.t += dt
         if listening:
             # the room: follows quiet frames down fast, creeps up slowly
-            k = dt / 0.3 if rms < self.noise else dt / 8.0
-            self.noise = min(0.02, self.noise + (rms - self.noise) * min(1.0, k))
+            k = dt / 0.3 if rms < self.noise else dt / self.noise_sec
+            self.noise = min(self.noise_cap,
+                             self.noise + (rms - self.noise) * min(1.0, k))
             # your voice: jumps to peaks, forgets over REF_DECAY_SEC
             if rms > self.ref:
                 self.ref += (rms - self.ref) * min(1.0, dt / 0.05)
+                self.ref = min(self.ref, max(self.ref_cap, self.ref_floor))
             else:
-                self.ref = max(self.REF_FLOOR,
+                self.ref = max(self.ref_floor,
                                self.ref * 0.5 ** (dt / self.REF_DECAY_SEC))
-            gate = 1.5 * self.noise
+            gate = max(1.5 * self.noise, self.gate_min)
             v = (rms - gate) / max(self.ref - gate, 1e-4)
             v = min(1.0, max(0.0, v))
             # a syllable starts: a flash of light inside the glass that
@@ -704,6 +733,7 @@ class Overlay(NSObject):
         self.view = PillView.alloc().initWithFrame_(rect)
         # read through self: flow.py swaps level_source in after creation
         self.view.level_source = lambda: self.level_source()
+        self.listen_source = lambda: None     # flow.py: the ribbons' calibration
         self.window = NSWindow.alloc(
         ).initWithContentRect_styleMask_backing_defer_(
             rect, NSWindowStyleMaskBorderless, NSBackingStoreBuffered, False)
@@ -843,6 +873,10 @@ class Overlay(NSObject):
                 self.ask_timer = None
         if state == "recording":
             self.card.set_words([])
+            try:
+                self.view.voice.calibrate(self.listen_source())
+            except Exception as exc:     # the orb moves as before
+                print(f"warning: orb calibration failed: {exc}", flush=True)
         self.view.set_state(state)
         self.card.set_state(state)
         if self.view.surface is not None:

@@ -166,6 +166,13 @@ bottom center, bottom right, top left, top right, or **Move freely…** to
 drag it anywhere. Press **Return** or choose **Done moving** to keep the
 spot. `--position top-right` works from the command line too.
 
+**Listening.** Settings → General → **Listening** sets how faint a sound
+Sorph still takes for speech. **Auto** (default) adapts to your room: normal
+speech anywhere, and a whisper when it is quiet around you. **Soft voice**
+is for whispering or speaking softly, **Noisy** for cafés and open offices
+(chatter and hum below your own voice are ignored), and **Custom** gives a
+sensitivity slider (higher hears quieter speech, and more of the room).
+
 **Music ducking.** When something is playing (Music, Spotify, a browser:
 any app), Sorph turns the system volume down as you press the hotkey and
 glides it back after you release. Menu bar → **Music ducking** has a
@@ -236,7 +243,8 @@ you close it. It is never needed to dictate.
   preset. **−** removes the preset in front, or in Dictate takes the
   language off your list.
 - **Settings** (the sliders button), in three tabs. **General**:
-  microphone, music ducking, spoken self-corrections, per-app tone,
+  microphone, listening (Auto, Soft voice, Noisy, Custom), music
+  ducking, spoken self-corrections, per-app tone,
   where the sphere sits (or **Move…** to drag it anywhere). **Keys**:
   how to dictate, and the language each quick key (Q W E R T) switches
   to. **Words**: your dictionary, and the languages that come first in

@@ -151,6 +151,8 @@ def page_state(language: str, translate_to, llm: bool, status: str,
             "duck": settings.get_duck_slider(),
             "corrections": settings.is_self_corrections(),
             "tone": settings.is_tone(),
+            "listening": settings.get_listening(),
+            "listeningLevel": settings.get_listening_level(),
             "position": position, "positions": positions,
             "moving": bool(moving),
             "dictionary": settings.get_dictionary(),
@@ -381,6 +383,10 @@ class Dashboard(NSObject, protocols=[
             settings.set_self_corrections(bool(value))
         elif key == "tone":
             settings.set_tone(bool(value))
+        elif key == "listening":
+            settings.set_listening(str(value))
+        elif key == "listeningLevel":
+            settings.set_listening_level(int(value))
         elif key == "position" and value in settings.POSITIONS:
             settings.set_position(value)
             self.cb["on_position"](value)

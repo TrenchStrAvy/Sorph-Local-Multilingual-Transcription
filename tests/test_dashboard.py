@@ -146,6 +146,16 @@ class DashboardTests(unittest.TestCase):
         d.handle({"type": "remove", "speak": "fr", "write": "ja"})  # gone
         self.assertEqual(len(s.get_presets()), 4)
 
+    def test_listening_is_set_from_the_panel(self) -> None:
+        s, d = self.settings, self.dash
+        d._ready()
+        self.assertEqual(d.state()["settings"]["listening"], "auto")
+        d.handle({"type": "set", "key": "listening", "value": "soft"})
+        d.handle({"type": "set", "key": "listening", "value": "loud"})
+        self.assertEqual(s.get_listening(), "soft")         # no such mode
+        d.handle({"type": "set", "key": "listeningLevel", "value": 140})
+        self.assertEqual(d.state()["settings"]["listeningLevel"], 100)
+
     def test_starter_cards_stay_put_when_the_language_changes(self) -> None:
         s = self.settings
         before = s.get_presets()

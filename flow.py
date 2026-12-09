@@ -83,7 +83,14 @@ ENDPOINT_SEC = 1.2            # this much silence ends a sentence (locked mode)
 SOFT_GAP_SEC = 0.4            # a long buffer is split at its last pause this long
 MIN_UTTERANCE_SEC = 2.0       # shorter segments wait for more speech: Whisper
                               # needs context, and each decode has a fixed cost
-SILENCE_RMS = 0.01            # frame RMS below this is silence
+SILENCE_RMS = 0.01            # frame RMS below this is silence, unless the
+                              # room is quiet enough to hear a whisper:
+QUIET_RMS = 0.002             # the lowest the silence line goes
+NOISE_RATIO = 3               # sound is this far above the room's hush...
+VOICE_SHARE = 0.2             # ...and this share of the take's louder frames
+WHISPER_SHARE = 2             # a take never this many times the voice gate
+                              # is whispered: decoded without Silero, which
+                              # drops whispers as non-speech
 FRAME = SAMPLE_RATE // 10     # 100 ms analysis frames
 LEVEL_WINDOW = SAMPLE_RATE * 30 // 1000   # live level spans the last 30 ms:
                               # mic callbacks can be ~4 ms, too short to
@@ -103,6 +110,83 @@ def frame_rms(audio) -> np.ndarray:
         return np.zeros(0)
     frames = audio[: n * FRAME].reshape(n, FRAME)
     return np.sqrt((frames ** 2).mean(axis=1))
+
+
+# Listening settings (settings.LISTENING): the band the silence line moves
+# in, whether a take is decoded without Silero (auto: when it is whispered),
+# and how unsure of speech the decoder may be about audio below the voice
+# gate. `orb` calibrates the ribbons to match (overlay.VoiceMotion.calibrate;
+# None keeps them as they always were): soft swings fully for a whisper, even
+# one right after normal talking, noisy stays still for a café's hum.
+LISTENING = {
+    "auto":  dict(low=QUIET_RMS, high=SILENCE_RMS, whisper="auto",
+                  quiet_no_speech=cleanup.QUIET_NO_SPEECH, orb=None),
+    "soft":  dict(low=0.001, high=0.005, whisper="always",
+                  quiet_no_speech=0.4,
+                  orb=dict(ref_floor=0.003, start=0.005, gate=0.001,
+                           ref_cap=0.008)),
+    "noisy": dict(low=SILENCE_RMS, high=0.03, whisper="never",
+                  quiet_no_speech=cleanup.QUIET_NO_SPEECH,
+                  orb=dict(ref_floor=0.025, gate=0.012, noise_sec=2.0)),
+}
+CUSTOM_LOUDEST = 0.03         # custom sensitivity 0: only this loud counts
+CUSTOM_FAINTEST = 0.001       # custom sensitivity 100: this faint counts
+
+
+def custom_floor(level) -> float:
+    """The silence line for custom sensitivity `level` (0-100), on a log
+    scale: 50 is about 0.0055."""
+    share = min(100, max(0, level)) / 100
+    return CUSTOM_LOUDEST * (CUSTOM_FAINTEST / CUSTOM_LOUDEST) ** share
+
+
+def listening(mode=None, level=None) -> dict:
+    """The parameters of a listening setting (default: the saved one)."""
+    if mode is None:
+        mode = settings.get_listening()
+    if mode == "custom":
+        if level is None:
+            level = settings.get_listening_level()
+        floor = custom_floor(level)
+        faint = floor < QUIET_RMS * 2
+        ref = min(0.06, max(0.003, 3 * floor))
+        orb = dict(ref_floor=ref, gate=0.8 * floor)
+        if faint:
+            orb.update(start=2 * ref, ref_cap=max(0.008, 2 * ref))
+        return dict(low=floor, high=floor, whisper="auto",
+                    quiet_no_speech=(0.4 if faint
+                                     else cleanup.QUIET_NO_SPEECH), orb=orb)
+    return dict(LISTENING.get(mode, LISTENING["auto"]))
+
+
+def sound_floor(rms, noise=None, listen=None) -> float:
+    """Frame RMS from which a frame holds sound rather than silence: well
+    above the room's hush (`noise`, the quietest frame heard; else the
+    quietest in `rms`) and above a share of the take's own louder frames,
+    so a whisper in a quiet room counts and breaths between normal words
+    don't. Kept inside the listening setting's band (`listen`, default
+    auto: QUIET_RMS to SILENCE_RMS)."""
+    listen = listen or LISTENING["auto"]
+    if len(rms) == 0:
+        return listen["high"]
+    if noise is None:
+        noise = float(rms.min())
+    voice = float(np.percentile(rms, 90))
+    return float(np.clip(max(NOISE_RATIO * noise, VOICE_SHARE * voice),
+                         listen["low"], listen["high"]))
+
+
+def whispered(rms, gate, listen=None) -> bool:
+    """A take whose sound never comes near the user's normal voice (soft
+    listening: every take; noisy: none)."""
+    listen = listen or LISTENING["auto"]
+    if listen["whisper"] != "auto":
+        return listen["whisper"] == "always"
+    floor = sound_floor(rms, listen=listen)
+    sound = rms[rms > floor]
+    if len(sound) == 0:
+        return False
+    return float(np.percentile(sound, 90)) < WHISPER_SHARE * (gate or SILENCE_RMS)
 
 
 def voice_gate(level) -> float:
@@ -244,7 +328,7 @@ class Transcriber:
             self.language = language
 
     def transcribe(self, audio: np.ndarray, gate=None,
-                   task: str = "transcribe") -> str:
+                   task: str = "transcribe", listen=None) -> str:
         """Text of `audio` (samples, or a file path). `gate` is the voice
         gate (see voice_gate): segments whose audio never reaches it are
         only kept when the decoder is confident they are speech.
@@ -258,16 +342,22 @@ class Transcriber:
         if hotwords:
             options["hotwords"] = hotwords
         rms = seconds = None
+        quiet = False
         if isinstance(audio, np.ndarray):
             seconds = len(audio) / SAMPLE_RATE
+            frames = frame_rms(audio)
+            quiet = whispered(frames, gate, listen)
             if gate is not None:
-                rms = frame_rms(audio)
+                rms = frames
             if seconds <= 30:
                 # a decoder that runs away on noise stops early instead of
                 # writing (and timing) hundreds of invented tokens
                 options["max_new_tokens"] = int(seconds * TOKENS_PER_SEC) + 16
         base = dict(
-            vad_filter=True,          # trim silence before decoding
+            # trim silence before decoding; Silero hears a whisper as
+            # silence, so a whispered take keeps its audio (its segments
+            # still have to convince plausible_segment)
+            vad_filter=not quiet,
             vad_parameters={"min_silence_duration_ms": 300},
             beam_size=1,              # greedy: fastest, fine for dictation
             temperature=0.0,          # single pass: the default fallback
@@ -288,8 +378,9 @@ class Transcriber:
                 a = max(0, int(s.start * SAMPLE_RATE / FRAME))
                 b = int(np.ceil(s.end * SAMPLE_RATE / FRAME))
                 voiced = bool(np.any(rms[a:max(b, a + 1)] > gate))
-            if cleanup.plausible_segment(s.avg_logprob, s.no_speech_prob,
-                                         s.compression_ratio, voiced):
+            if cleanup.plausible_segment(
+                    s.avg_logprob, s.no_speech_prob, s.compression_ratio,
+                    voiced, (listen or LISTENING["auto"])["quiet_no_speech"]):
                 seg = s.text.strip()
                 if hotwords:
                     seg, audio = self._drop_echo(model, audio, s, seg,
@@ -757,6 +848,7 @@ class FlowApp:
                                "parts": [],
                                "gate": voice_gate(settings.get_voice_level(
                                    settings.get_mic())),
+                               "listen": listening(),
                                "seen_n": 0, "target": self.target,
                                "muxpane": self.muxpane_target,
                                "typer": self.typer, "active": True,
@@ -815,12 +907,12 @@ class FlowApp:
     _frame_rms = staticmethod(frame_rms)
 
     @staticmethod
-    def _utterance_end(rms):
+    def _utterance_end(rms, floor=SILENCE_RMS):
         """Sample index where the first finished utterance ends: the start
         of the first silence gap of ENDPOINT_SEC after speech (plus half
         the gap, so the decoder sees the trailing pause). None if the
-        utterance is still going."""
-        speech = np.flatnonzero(rms > SILENCE_RMS)
+        utterance is still going. Frames up to `floor` are silence."""
+        speech = np.flatnonzero(rms > floor)
         if len(speech) == 0:
             return None
         gap = int(ENDPOINT_SEC * SAMPLE_RATE / FRAME)
@@ -832,11 +924,11 @@ class FlowApp:
         return None
 
     @staticmethod
-    def _last_pause(rms, min_gap_sec=SOFT_GAP_SEC):
+    def _last_pause(rms, min_gap_sec=SOFT_GAP_SEC, floor=SILENCE_RMS):
         """Sample index in the middle of the last silence gap of at least
         `min_gap_sec`, or None: where to split a long buffer without
         cutting a word."""
-        speech = np.flatnonzero(rms > SILENCE_RMS)
+        speech = np.flatnonzero(rms > floor)
         gap = int(min_gap_sec * SAMPLE_RATE / FRAME)
         for a, b in zip(speech[-2::-1], speech[::-1]):   # newest first
             if b - a > gap:
@@ -859,7 +951,10 @@ class FlowApp:
                 time.sleep(0.05)
                 continue
             rms = self._frame_rms(audio)
-            speech = np.flatnonzero(rms > SILENCE_RMS)
+            if len(rms):    # the room's hush, kept when silence is dropped
+                st["noise"] = min(st.get("noise", np.inf), float(rms.min()))
+            floor = sound_floor(rms, st.get("noise"), st.get("listen"))
+            speech = np.flatnonzero(rms > floor)
             if len(speech) == 0:
                 # nothing but silence: keep a little pre-roll, drop the rest
                 keep = int(PREROLL_SEC * SAMPLE_RATE)
@@ -877,11 +972,11 @@ class FlowApp:
             # sentence commits: only while locked (a held dictation is
             # decoded whole on release, with full context), on a real pause,
             # and never for a scrap shorter than MIN_UTTERANCE_SEC
-            end = self._utterance_end(rms) if self.locked else None
+            end = self._utterance_end(rms, floor) if self.locked else None
             if end is not None and end < MIN_UTTERANCE_SEC * SAMPLE_RATE:
                 end = None
             if end is None and n > PREVIEW_WINDOW_SEC * SAMPLE_RATE:
-                pause = self._last_pause(rms)
+                pause = self._last_pause(rms, floor=floor)
                 end = pause if pause and pause > MIN_UTTERANCE_SEC * SAMPLE_RATE else n
             if end is None and last_speech <= st.get("spoken_n", 0):
                 st["seen_n"] = n            # no new speech: nothing to do
@@ -890,17 +985,21 @@ class FlowApp:
             try:
                 if end is not None:
                     text = self.transcriber.transcribe(audio[:end], gate,
-                                                       self._task(st))
+                                                       self._task(st),
+                                                       st.get("listen"))
                 else:
                     st["spoken_n"] = last_speech
                     # start the preview where the user's voice starts:
                     # background sound before it reads as invented words
                     voiced = np.flatnonzero(rms > (gate or SILENCE_RMS))
+                    if not len(voiced):     # whispered: start at the sound
+                        voiced = speech
                     start = (max(0, int(voiced[0] * FRAME
                                         - PREROLL_SEC * SAMPLE_RATE))
                              if len(voiced) else 0)
                     text = self.previewer.transcribe(
-                        audio[start:min(n, last_speech)], gate)
+                        audio[start:min(n, last_speech)], gate,
+                        listen=st.get("listen"))
             except Exception as exc:       # never let preview kill dictation
                 print(f"warning: preview failed: {exc}", flush=True)
                 return
@@ -991,9 +1090,15 @@ class FlowApp:
         if preview_thread is not None:
             preview_thread.join()
         rms = self._frame_rms(audio)
-        if not np.any(rms > SILENCE_RMS):
+        noise = st.get("noise")
+        if len(rms):
+            noise = min(noise if noise is not None else np.inf,
+                        float(rms.min()))
+        listen = st.get("listen")
+        if not np.any(rms > sound_floor(rms, noise, listen)):
             return ""
-        return self.transcriber.transcribe(audio, st.get("gate"), task)
+        return self.transcriber.transcribe(audio, st.get("gate"), task,
+                                           listen)
 
     def _process_translated(self, audio, target, preview_thread, st):
         """End of a dictation in translate mode: the field (or the card)
@@ -1416,6 +1521,9 @@ def main():
     if lock is None:
         print("another Sorph instance is already running — exiting")
         return
+    # each start listens the usual way: Soft voice or Noisy is chosen for
+    # a moment and a place (the custom level is kept for next time)
+    settings.set_listening("auto")
 
     try:
         if args.no_pill:
@@ -1472,6 +1580,7 @@ def run_with_ui(args, language, lock):
             lambda: None if app.recording else overlay.end_ask())
         app.toast.prepare()             # the card's page loads ahead of the first pick
         overlay.level_source = lambda: app.recorder.level
+        overlay.listen_source = lambda: listening()["orb"]
         app.menubar = create_menubar(
             app.status_text(), app.language, app.set_language,
             on_position=overlay.set_position, on_move=overlay.move_mode,

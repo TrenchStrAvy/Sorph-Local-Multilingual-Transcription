@@ -1,5 +1,92 @@
 # Changelog
 
+## v0.9.2 — 2026-12-09: Sorph hears a whisper
+
+Thank you for using Sorph. This release is about where you dictate. A
+busy café, an open office, or your desk at night while everyone else
+sleeps: Sorph now listens the right way for each of them, and you can
+whisper to it.
+
+### Listening: set it for where you are
+
+A new setting in **Settings → General → Listening** tells Sorph how
+faint a sound it should still take for your voice. There are three
+presets for different places, and a custom setting if none of them
+fits.
+
+#### Auto: works anywhere, by itself
+
+![Listening set to Auto](https://raw.githubusercontent.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription/main/assets/release/listening-auto.png)
+
+Auto is the default, and most of the time it is all you need. While you
+speak, Sorph listens to the room around you and adjusts to it. In a
+quiet room it hears you down to a whisper; with more noise around you,
+it only takes clear sound for speech. You don't have to set anything.
+
+#### Soft voice: studying late, whispering
+
+![Listening set to Soft voice](https://raw.githubusercontent.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription/main/assets/release/listening-soft.png)
+
+For the times you can't speak up: studying at night, a quiet library, a
+sleeping house, or a call you don't want to interrupt. Choose
+**Soft voice** and whisper. Sorph picks up even the faintest voice and
+writes it down. It works best in a quiet room.
+
+#### Noisy: cafés, open offices, trains
+
+![Listening set to Noisy](https://raw.githubusercontent.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription/main/assets/release/listening-noisy.png)
+
+For loud places. Choose **Noisy** and Sorph ignores the chatter, music
+and hum around you that is quieter than your own voice, so the noise
+doesn't end up in your text.
+
+#### Custom: your own level
+
+![Listening set to Custom, with its sensitivity slider](https://raw.githubusercontent.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription/main/assets/release/listening-custom.png)
+
+If none of the presets fits your room or your microphone, choose
+**Custom** and a **Sensitivity** slider opens. Higher hears quieter
+speech, and more of the room; lower hears only a clear voice.
+
+#### Good to know
+
+- **Sorph starts in Auto.** Soft voice and Noisy are for a moment and a
+  place, so every time Sorph starts, Listening is back on Auto. Your
+  Custom level is kept for when you choose Custom again.
+- **The ribbons follow the setting.** In Soft voice the ribbons move
+  with your whisper, even right after you've spoken normally. In Noisy
+  they stay calm for the room's hum and move when you speak. What Sorph
+  ignores, the ribbons ignore too, so they show you what is being heard.
+
+### Fixes
+
+- **Whispers came out as nothing.** When you spoke much more quietly
+  than usual, the ribbons moved, but Sorph wrote nothing ("heard
+  nothing"): it took the whisper for silence. In Auto it now hears a
+  whisper in a quiet room, and a whispered sentence is no longer cut
+  short before it is written.
+
+### Upgrading
+
+One command, from anywhere, for any earlier version:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription/main/update.sh | zsh
+```
+
+Your permissions, settings, dictionary and models are kept. Nothing new
+is downloaded.
+
+### New install
+
+```bash
+git clone https://github.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription.git sorph
+cd sorph && ./install.sh
+```
+
+Requires macOS and Python 3.10 or later. Full instructions are in the
+[README](https://github.com/TrenchStrAvy/Sorph-Local-Multilingual-Transcription#readme).
+
 ## v0.9.1 — 2026-11-24: Sorph, quietly
 
 Thank you for using Sorph. This release makes the start quieter, makes

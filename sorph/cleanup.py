@@ -130,17 +130,19 @@ QUIET_LOGPROB = -1.0          # this sure there is speech at all
 
 
 def plausible_segment(avg_logprob: float, no_speech_prob: float,
-                      compression_ratio: float, voiced: bool = True) -> bool:
+                      compression_ratio: float, voiced: bool = True,
+                      quiet_no_speech: float = QUIET_NO_SPEECH) -> bool:
     """Keep a decoded segment? Whisper writes fluent sentences for faint
     background sound (a TV, music, someone else talking); those segments
     come with a raised no-speech score or low confidence. Audio as loud as
     the user's voice (`voiced`) gets the benefit of the doubt; quieter
-    audio has to convince."""
+    audio has to convince (`quiet_no_speech`: how unsure of speech the
+    decoder may be there)."""
     if compression_ratio > MAX_COMPRESSION:
         return False
     if voiced:
         return not (no_speech_prob > 0.6 and avg_logprob < -1.0)
-    return no_speech_prob <= QUIET_NO_SPEECH and avg_logprob >= QUIET_LOGPROB
+    return no_speech_prob <= quiet_no_speech and avg_logprob >= QUIET_LOGPROB
 
 
 def plausible_length(text: str, seconds: float) -> bool:

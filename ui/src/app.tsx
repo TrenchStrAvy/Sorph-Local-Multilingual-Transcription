@@ -31,6 +31,8 @@ interface Settings {
   duck: number;
   corrections: boolean;
   tone: boolean;
+  listening: Listening;
+  listeningLevel: number;
   position: string;
   positions: string[];
   moving: boolean;
@@ -190,6 +192,16 @@ function Segments<T extends string>({ options, value, onChange, label, small }: 
 
 type Tab = "general" | "keys" | "words";
 
+type Listening = "auto" | "soft" | "noisy" | "custom";
+
+// How faint a sound Sorph listens to: presets for where you are, or your own level.
+const LISTENING: { value: Listening; label: string; how: string }[] = [
+  { value: "auto", label: "Auto", how: "Adapts to your room: normal speech anywhere, and a whisper when it is quiet around you." },
+  { value: "soft", label: "Soft voice", how: "For whispering or speaking softly. Picks up the faintest voice; best in a quiet room." },
+  { value: "noisy", label: "Noisy", how: "For cafés and open offices. Ignores chatter and hum below your own voice." },
+  { value: "custom", label: "Custom", how: "How faint a sound Sorph still listens to. Higher hears quieter speech, and more of the room." },
+];
+
 function SettingsPanel({ s, languages, onClose }: { s: Settings; languages: Lang[]; onClose: () => void }) {
   const [tab, setTab] = React.useState<Tab>("general");
   const [word, setWord] = React.useState("");
@@ -214,6 +226,21 @@ function SettingsPanel({ s, languages, onClose }: { s: Settings; languages: Lang
               <option value="">System default{s.micDefault ? ` (${s.micDefault})` : ""}</option>
               {s.mics.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
+          </div>
+          <div className="row stack">
+            <span>Listening</span>
+            <Segments small label="Listening" value={s.listening} onChange={(v) => set("listening", v)}
+              options={LISTENING.map(({ value, label }) => ({ value, label }))} />
+            <p className="how fade" key={s.listening}>{(LISTENING.find((l) => l.value === s.listening) || LISTENING[0]).how}</p>
+            {/* always there, folded away: it glides open when Custom is chosen */}
+            <div className={"reveal-row" + (s.listening === "custom" ? " open" : "")} aria-hidden={s.listening !== "custom"}>
+              <div className="inline">
+                <span className="soft">Sensitivity</span>
+                <input type="range" min={0} max={100} value={s.listeningLevel} tabIndex={s.listening === "custom" ? 0 : -1}
+                  onChange={(e) => set("listeningLevel", Number(e.target.value))} />
+                <em>{s.listeningLevel}</em>
+              </div>
+            </div>
           </div>
           <div className="row">
             <span>Music ducking</span>

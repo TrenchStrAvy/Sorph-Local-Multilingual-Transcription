@@ -197,6 +197,43 @@ class VoiceGateTests(unittest.TestCase):
         self.assertEqual(f.voice_gate(0.02), f.SILENCE_RMS)   # never lower
         self.assertAlmostEqual(f.voice_gate(0.2), 0.05)
 
+    def test_a_whisper_in_a_quiet_room_is_sound(self) -> None:
+        f = self.flow
+        hush, whisper = np.full(10, 0.0005), np.full(20, 0.005)
+        rms = np.concatenate((hush, whisper, hush))
+        floor = f.sound_floor(rms)
+        self.assertLess(floor, 0.005)
+        self.assertGreater(floor, 0.0005)
+        self.assertTrue(f.whispered(rms, f.voice_gate(0.035)))
+        # the room's hush alone is still silence
+        self.assertFalse(np.any(hush > f.sound_floor(hush)))
+        # a noisy room keeps the old line; normal speech is not a whisper
+        self.assertEqual(f.sound_floor(np.full(10, 0.02)), f.SILENCE_RMS)
+        speech = np.concatenate((hush, np.full(20, 0.04), hush))
+        self.assertFalse(f.whispered(speech, f.voice_gate(0.035)))
+        # the hush heard earlier in the take still counts after it is dropped
+        self.assertLess(f.sound_floor(whisper, noise=0.0005), 0.005)
+
+    def test_listening_settings_move_the_silence_line(self) -> None:
+        f = self.flow
+        hush, whisper = np.full(10, 0.0005), np.full(20, 0.004)
+        rms = np.concatenate((hush, whisper, hush))
+        gate = f.voice_gate(0.035)
+        soft, noisy = f.listening("soft"), f.listening("noisy")
+        self.assertTrue(f.whispered(np.full(5, 0.05), gate, soft))
+        self.assertFalse(f.whispered(rms, gate, noisy))
+        self.assertLess(f.sound_floor(rms, listen=soft), 0.004)
+        # a café's hum is silence when noisy, sound when auto
+        cafe = np.concatenate((np.full(10, 0.012), np.full(20, 0.05)))
+        self.assertLess(f.sound_floor(cafe), 0.012)
+        self.assertGreater(f.sound_floor(cafe, listen=noisy), 0.012)
+        # custom: a fixed line, fainter as sensitivity rises
+        lines = [f.listening("custom", v)["high"] for v in (0, 50, 100)]
+        self.assertEqual(lines, sorted(lines, reverse=True))
+        self.assertAlmostEqual(lines[0], f.CUSTOM_LOUDEST)
+        self.assertAlmostEqual(lines[2], f.CUSTOM_FAINTEST)
+        self.assertEqual(f.listening("nonsense"), f.LISTENING["auto"])
+
     def test_level_rises_at_once_and_falls_slowly(self) -> None:
         f = self.flow
         loud = f.learn_level(None, self._audio(0.2))
@@ -372,3 +409,56 @@ class NewSettingsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrbCalibrationTests(unittest.TestCase):
+    """The ribbons follow the listening setting: a whisper moves them in
+    soft, a café's hum does not in noisy, and auto is unchanged."""
+
+    def setUp(self) -> None:
+        import flow
+        import overlay
+        self.flow, self.VoiceMotion = flow, overlay.VoiceMotion
+
+    @staticmethod
+    def _speech(level, noise=0.0005, secs=3.0):
+        import math
+        out, dt = [], 1 / 60
+        for i in range(int(secs / dt)):
+            t = i * dt
+            word = int(t / 0.8) % 3 != 2
+            env = max(0.0, math.sin(2 * math.pi * 2.5 * t)) ** 2
+            out.append(noise + (0.85 * level * env if word else 0.0))
+        return out
+
+    def _swing(self, mode, take):
+        m = self.VoiceMotion()
+        for r in self._speech(0.035):        # a normal dictation just before
+            m.step(r, 1 / 60)
+        for _ in range(120):
+            m.step(0.0, 1 / 60)
+        m.calibrate(self.flow.listening(mode, 100)["orb"])
+        return float(np.mean([m.step(r, 1 / 60)[0] for r in take]))
+
+    def test_ribbons_follow_the_listening_setting(self) -> None:
+        whisper, breath = self._speech(0.003), self._speech(0.0012)
+        normal = self._speech(0.035)
+        hum = [0.012] * 300
+        self.assertLess(self._swing("auto", whisper), 0.15)     # as before
+        self.assertGreater(self._swing("soft", whisper), 0.3)
+        self.assertGreater(self._swing("soft", whisper),
+                           0.5 * self._swing("soft", normal))
+        self.assertLess(self._swing("soft", breath),
+                        0.5 * self._swing("soft", whisper))
+        # whispering right after talking: the louder voice does not mute it
+        mixed = self._speech(0.035) + whisper
+        m = self.VoiceMotion()
+        m.calibrate(self.flow.listening("soft")["orb"])
+        swing = [m.step(r, 1 / 60)[0] for r in mixed]
+        self.assertGreater(float(np.mean(swing[len(normal):])), 0.3)
+        self.assertLess(self._swing("noisy", hum), 0.2)
+        self.assertGreater(self._swing("noisy", normal), 0.4)
+        self.assertGreater(self._swing("custom", whisper), 0.3)  # at 100
+        silence = [0.0005] * 120
+        for mode in ("auto", "soft", "noisy", "custom"):
+            self.assertLess(self._swing(mode, silence), 0.1, mode)

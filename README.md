@@ -175,7 +175,8 @@ sensitivity slider (higher hears quieter speech, and more of the room).
 
 **Music ducking.** When something is playing (Music, Spotify, a browser:
 any app), Sorph turns the system volume down as you press the hotkey and
-glides it back after you release. Menu bar → **Music ducking** has a
+glides it back after you release. Music that only starts while you are
+dictating is turned down too (macOS 14.2 or later). Menu bar → **Music ducking** has a
 slider for how far down it goes, from silent to 100% of your current volume
 (default 20%), and a switch to turn it off. If you change the volume
 yourself mid-dictation, Sorph keeps your change.

@@ -4,7 +4,9 @@ When the hotkey goes down and something is playing on the default output
 device (Music, Spotify, a browser, a video call — any app: CoreAudio's
 "running somewhere" flag), the system volume glides down to the level
 picked in the menu bar, as a share of your current volume, before the mic
-opens. After release it glides back. It moves the system volume rather
+opens. After release it glides back. Sound that only starts while you are
+already dictating (the next song, a video that resumes) is turned down as
+soon as it is heard. It moves the system volume rather
 than one player's, so it works for every app.
 
 If you change the volume yourself while ducked, Sorph keeps your setting
@@ -17,6 +19,7 @@ a device without volume control such as HDMI) just means no ducking.
 
 import ctypes
 import ctypes.util
+import os
 import queue
 import struct
 import threading
@@ -27,6 +30,7 @@ import settings
 DUCK_SEC = 0.15               # glide down: quick, the mic is about to open
 RESTORE_SEC = 0.4             # glide back up: gentler
 STEP_SEC = 0.015
+WATCH_SEC = 0.15              # how often to look for sound that starts late
 TOUCHED = 0.02                # volume moved this far from ours → user did it
 
 
@@ -47,11 +51,21 @@ DEFAULT_OUTPUT = _fourcc("dOut")
 RUNNING_SOMEWHERE = _fourcc("gone")
 VIRTUAL_MAIN_VOLUME = _fourcc("vmvc")   # one 0–1 scalar for all channels
 MUTE = _fourcc("mute")
+PROCESS_LIST = _fourcc("prs#")          # macOS 14.2+: who is using audio
+PROCESS_PID = _fourcc("ppid")
+PROCESS_RUNNING_OUTPUT = _fourcc("piro")
+
+# short sounds, not something to turn down (afplay: Sorph's own alert)
+NOT_MUSIC = {"afplay", "systemsoundserverd"}
 
 try:
     _ca = ctypes.CDLL(ctypes.util.find_library("CoreAudio"))
 except (OSError, TypeError):
     _ca = None
+try:
+    _libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+except OSError:
+    _libproc = None
 
 
 def _get(obj, selector, scope, ctype):
@@ -75,6 +89,40 @@ def is_playing() -> bool:
     """Some app is sending audio to the default output device."""
     dev = _output_device()
     return bool(dev and _get(dev, RUNNING_SOMEWHERE, GLOBAL, ctypes.c_uint32))
+
+
+def _process_name(pid: int) -> str:
+    if _libproc is None:
+        return ""
+    buf = ctypes.create_string_buffer(256)
+    n = _libproc.proc_name(ctypes.c_int(pid), buf, ctypes.c_uint32(len(buf)))
+    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+
+
+def others_playing() -> bool:
+    """Some other app is sending audio out. Safe to ask while our own mic
+    is open, unlike is_playing(); False before macOS 14.2, which cannot
+    tell the apps apart."""
+    if _ca is None:
+        return False
+    addr = _Address(PROCESS_LIST, GLOBAL, 0)
+    size = ctypes.c_uint32()
+    if _ca.AudioObjectGetPropertyDataSize(
+            ctypes.c_uint32(SYSTEM_OBJECT), ctypes.byref(addr), 0, None,
+            ctypes.byref(size)) != 0:
+        return False
+    ids = (ctypes.c_uint32 * (size.value // 4))()
+    if _ca.AudioObjectGetPropertyData(
+            ctypes.c_uint32(SYSTEM_OBJECT), ctypes.byref(addr), 0, None,
+            ctypes.byref(size), ids) != 0:
+        return False
+    for obj in ids[:size.value // 4]:
+        if not _get(obj, PROCESS_RUNNING_OUTPUT, GLOBAL, ctypes.c_uint32):
+            continue
+        pid = _get(obj, PROCESS_PID, GLOBAL, ctypes.c_int32)
+        if pid and pid != os.getpid() and _process_name(pid) not in NOT_MUSIC:
+            return True
+    return False
 
 
 def is_muted() -> bool:
@@ -109,6 +157,7 @@ class Ducker:
     def __init__(self):
         self.saved = None       # volume to come back to while ducked
         self.ours = None        # the last volume we set
+        self._watching = False  # dictating in silence: sound may start yet
         self._jobs = queue.Queue()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -134,8 +183,14 @@ class Ducker:
 
     def _run(self):
         while True:
-            job, playing = self._jobs.get()
             try:
+                job, playing = self._jobs.get(
+                    timeout=WATCH_SEC if self._watching else None)
+            except queue.Empty:
+                self._watch()
+                continue
+            try:
+                self._watching = False
                 if job == "duck":
                     self._duck(playing)
                 else:
@@ -144,6 +199,16 @@ class Ducker:
                 print(f"warning: music ducking failed: {exc}", flush=True)
             finally:
                 self._jobs.task_done()
+
+    def _watch(self):
+        """Nothing played when the key went down; duck once something does."""
+        try:
+            if others_playing():
+                self._watching = False
+                self._duck(True)
+        except Exception as exc:
+            self._watching = False
+            print(f"warning: music ducking failed: {exc}", flush=True)
 
     def _touched(self) -> bool:
         now = get_volume()
@@ -155,7 +220,10 @@ class Ducker:
         if level is None:
             return
         if self.saved is None:
-            if not playing or is_muted():
+            if not playing:
+                self._watching = True
+                return
+            if is_muted():
                 return
             volume = get_volume()
             if not volume:

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.3 — 2026-12-28: Music ducking, when the music starts late
+
+- **Music that starts while you dictate is turned down too.** Sorph only
+  checked for sound at the moment you pressed the key, so a song that
+  began or resumed a second later played at full volume over your
+  dictation. It now keeps checking until you release the key (macOS 14.2
+  or later).
+
 ## v0.9.2 — 2026-12-09: Sorph hears a whisper
 
 Thank you for using Sorph. This release is about where you dictate. A

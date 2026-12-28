@@ -18,6 +18,7 @@ class FakeOutput:
 
     def install(self, ducking):
         ducking.is_playing = lambda: self.playing
+        ducking.others_playing = lambda: self.playing
         ducking.is_muted = lambda: self.muted
         ducking.get_volume = lambda: self.volume
         ducking.set_volume = self.set
@@ -47,6 +48,7 @@ class DuckingTests(unittest.TestCase):
         self.ducking = importlib.reload(ducking)
         self.ducking.DUCK_SEC = self.ducking.RESTORE_SEC = 0.03
         self.ducking.STEP_SEC = 0.005
+        self.ducking.WATCH_SEC = 0.01
         self.out = FakeOutput()
         self.out.install(self.ducking)
         self.ducker = self.ducking.Ducker()
@@ -98,6 +100,40 @@ class DuckingTests(unittest.TestCase):
         self.ducker.restore()
         settle(self.ducker)
         self.assertEqual(self.out.volume, 0.8)
+
+    def test_music_that_starts_while_dictating_is_ducked(self) -> None:
+        self.settings.set_duck_level(25)
+        self.out.playing = False
+        self.ducker.duck()
+        time.sleep(0.05)
+        self.assertEqual(self.out.volume, 0.8)
+        self.out.playing = True                # the next song begins
+        time.sleep(0.3)
+        self.assertAlmostEqual(self.out.volume, 0.2, places=3)
+        self.ducker.restore()
+        settle(self.ducker)
+        self.assertAlmostEqual(self.out.volume, 0.8, places=3)
+
+    def test_music_that_starts_after_release_is_left_alone(self) -> None:
+        self.out.playing = False
+        self.ducker.duck()
+        self.ducker.restore()
+        settle(self.ducker)
+        self.out.playing = True
+        time.sleep(0.1)
+        self.assertEqual(self.out.volume, 0.8)
+
+    def test_late_music_does_not_fight_the_users_volume(self) -> None:
+        self.out.playing = False
+        self.ducker.duck()
+        self.out.playing = True
+        time.sleep(0.3)
+        self.out.volume = 0.5                  # user turns it up
+        time.sleep(0.1)
+        self.assertEqual(self.out.volume, 0.5)
+        self.ducker.restore()
+        settle(self.ducker)
+        self.assertEqual(self.out.volume, 0.5)
 
     def test_off_and_muted_leave_volume_alone(self) -> None:
         self.settings.set_duck_level(None)
